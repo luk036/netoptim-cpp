@@ -28,11 +28,19 @@ netoptim-cpp/
 
 ### Full Build with xmake
 
+`xmake.lua` mirrors the CMake targets. Its options are `--tests` (default on),
+`--benchmarks` (default off) and `--native` (default off).
+
 ```bash
-xmake f -y -m release
-xmake build -y
-xmake test -y
+xmake f -m release -y                  # configure
+xmake -y                              # build the test suite
+xmake test -v                         # run the doctest suite
+xmake f -m release -y --benchmarks=y  # build every benchmark/source/*.cpp
+xmake install -o staging              # install headers + CMake package files
 ```
+
+`--native=y` enables `-march=native` / `/arch:AVX2` for release builds; it stays
+off by default so that artifacts are portable.
 
 ### Full Build (all targets)
 

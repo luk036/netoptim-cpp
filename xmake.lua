@@ -1,31 +1,80 @@
-add_rules("mode.debug", "mode.release", "mode.coverage")
+set_languages("c++20")
+set_version("1.2.8")
+
+-- MSVC has no gcov runtime, so only add the coverage mode where it can work.
+if is_plat("windows") then
+    add_rules("mode.debug", "mode.release")
+else
+    add_rules("mode.debug", "mode.release", "mode.coverage")
+end
+
 add_requires("doctest", "abseil", "fmt", "nanobench", "spdlog")
 
-set_languages("c++20")
-add_includedirs("include", "../digraphx-cpp/include", "../ellalgo-cpp/include",
-                "../py2cpp/include", "../xnetwork-cpp/include")
+-- ---------------------------------------------------------------------------
+-- Options (mirror the CMake configuration)
+-- ---------------------------------------------------------------------------
+option("tests")
+    set_default(true)
+    set_showmenu(true)
+    set_description("Build the doctest suite")
 
-if is_mode("release") then
-    set_optimize("fastest")
+option("benchmarks")
+    set_default(false)
+    set_showmenu(true)
+    set_description("Build the nanobench micro-benchmarks")
+
+option("native")
+    set_default(false)
+    set_showmenu(true)
+    set_description("Tune release builds for the host CPU")
+
+-- Coverage is gcov-based (GCC/Clang). MSVC has no gcov runtime, so warn instead
+-- of silently pretending the build is instrumented.
+if is_mode("coverage") and is_plat("windows") then
+    print("warning: coverage mode requires GCC/Clang (gcov); MSVC builds will not be instrumented")
 end
 
-if is_mode("coverage") and not is_plat("windows") then
-    add_cxflags("-ftest-coverage", "-fprofile-arcs", {force = true})
-    add_ldflags("-fprofile-arcs", {force = true})
-end
+-- xmake scopes root-level target settings to the most recent option(), so the
+-- settings shared by every target live here and are applied inside each target.
+function project_settings()
+    add_includedirs("include", "../digraphx-cpp/include", "../ellalgo-cpp/include",
+                    "../py2cpp/include", "../xnetwork-cpp/include")
 
-if is_plat("linux") or is_plat("macosx") then
-    set_warnings("all", "error")
-    -- Termux/Android ships its libc++ headers under $PREFIX
-    local prefix = os.getenv("PREFIX")
-    if prefix then
-        add_cxflags("-Wno-unused-command-line-argument", {force = true})
-        add_sysincludedirs(prefix .. "/include/c++/v1", prefix .. "/include", {public = true})
+    if is_mode("release") then
+        set_optimize("fastest")
     end
-elseif is_plat("windows") then
-    add_cxflags("/EHsc /utf-8 /W4 /WX /wd4702", {force = true})
-    add_defines("_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS")
+
+    -- Host-native tuning is opt-in: it makes binaries non-portable and builds
+    -- non-reproducible, so it is off by default.
+    if is_plat("linux") or is_plat("macosx") then
+        set_warnings("all", "error")
+        -- Termux/Android ships its libc++ headers under $PREFIX
+        local prefix = os.getenv("PREFIX")
+        if prefix then
+            add_cxflags("-Wno-unused-command-line-argument", {force = true})
+            add_sysincludedirs(prefix .. "/include/c++/v1", prefix .. "/include", {public = true})
+        end
+        if is_mode("release") and has_config("native") then
+            add_cxflags("-march=native", "-mtune=native", {force = true})
+        end
+    elseif is_plat("windows") then
+        add_cxflags("/EHsc /utf-8 /W4 /WX /wd4702", {force = true})
+        add_defines("_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS")
+        if is_mode("release") and has_config("native") then
+            add_cxflags("/arch:AVX2", {force = true})
+        end
+    end
 end
+
+-- ---------------------------------------------------------------------------
+-- Library target (header-only)
+-- ---------------------------------------------------------------------------
+target("NetOptim")
+    set_kind("headeronly")
+    add_headerfiles("include/(netoptim/**.hpp)")
+    add_includedirs("include", {public = true})
+    add_rules("utils.install.cmake_importfiles")
+    project_settings()
 
 -- ellalgo-cpp cutting-plane driver lives there
 local ellalgo_dir = path.join(os.projectdir(), "../ellalgo-cpp")
@@ -37,25 +86,32 @@ target("EllAlgo")
     add_files(path.join(ellalgo_dir, "source/*.cpp"))
     add_packages("fmt", "spdlog")
     set_group("Dependencies")
+    project_settings()
 
-target("test_netoptim")
-    add_deps("EllAlgo")
-    add_files("test/source/*.cpp")
-    add_packages("doctest", "abseil")
-    add_tests("default")
+-- ---------------------------------------------------------------------------
+-- Tests
+-- ---------------------------------------------------------------------------
+if has_config("tests") then
+    target("test_netoptim")
+        set_kind("binary")
+        add_deps("NetOptim", "EllAlgo")
+        add_files("test/source/*.cpp")
+        add_packages("doctest", "abseil")
+        add_tests("default")
+        project_settings()
+end
 
-target("bench_neg_cycle")
-    set_default(false)
-    add_files("benchmark/source/bench_neg_cycle.cpp")
-    add_packages("abseil", "nanobench", "fmt")
-
-target("bench_network_oracle")
-    set_default(false)
-    add_files("benchmark/source/bench_network_oracle.cpp")
-    add_packages("abseil", "nanobench", "fmt")
-
-target("bench_optscaling")
-    set_default(false)
-    add_deps("EllAlgo")
-    add_files("benchmark/source/bench_optscaling.cpp")
-    add_packages("abseil", "nanobench")
+-- ---------------------------------------------------------------------------
+-- Benchmarks: one target per benchmark/source/*.cpp, matching the CMake glob
+-- ---------------------------------------------------------------------------
+if has_config("benchmarks") then
+    for _, bench_file in ipairs(os.files("benchmark/source/*.cpp")) do
+        local bench_name = path.basename(bench_file)
+        target(bench_name)
+            set_kind("binary")
+            add_deps("EllAlgo")
+            add_files(bench_file)
+            add_packages("abseil", "nanobench", "fmt")
+            project_settings()
+    end
+end
